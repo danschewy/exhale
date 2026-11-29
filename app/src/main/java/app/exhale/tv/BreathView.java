@@ -28,7 +28,9 @@ final class BreathView extends View {
     private final SharedPreferences prefs;
     private final Paint petalA = new Paint(Paint.ANTI_ALIAS_FLAG), petalB = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    /** One paint per weight: changing a paint's weight builds a new font, far too slow to do while drawing. */
+    private final Paint light = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    private final Paint regular = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path triangle = new Path();
 
@@ -38,11 +40,16 @@ final class BreathView extends View {
     private int doneBreaths;
 
     private long lastFrame;
-    /** Average frame time. On a slow GPU the ghost layer goes, so the breath itself stays smooth. */
-    private float pace = 0.016f;
+    /**
+     * Average frame time. Below about 30 frames a second the ghost layer fades out, so the breath itself stays
+     * smooth. The first seconds do not count: every device stutters while an app starts.
+     */
+    private float pace = 0.016f, ghost = 1f;
+    private long watchFrom;
     private boolean plain;
     private float shown, trail, scale = 0.55f, centre = 0.32f, colour = 1f, lean, hum, slide;
     private final float[] nameX = new float[Technique.ALL.length];
+    private float measuredFor;
     private int fromA, fromB, nowA, nowB;
 
     BreathView(MainActivity activity) {
@@ -51,8 +58,11 @@ final class BreathView extends View {
         prefs = activity.getPreferences(0);
         technique = clamp(prefs.getInt("technique", 0), Technique.ALL.length);
         length = clamp(prefs.getInt("length", 2), MINUTES.length);
-        text.setTypeface(getResources().getFont(R.font.outfit));
-        text.setTextAlign(Paint.Align.CENTER);
+        for (Paint p : new Paint[] {light, regular}) {
+            p.setTypeface(getResources().getFont(R.font.outfit));
+            p.setFontVariationSettings(p == light ? "'wght' 300" : "'wght' 400");
+            p.setTextAlign(Paint.Align.CENTER);
+        }
         for (Paint p : new Paint[] {petalA, petalB, glow}) {
             p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SCREEN));
             p.setDither(true); // dark gradients band badly on a wall
@@ -182,10 +192,17 @@ final class BreathView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         long now = SystemClock.uptimeMillis();
-        float dt = lastFrame == 0 ? 0.016f : Math.min(0.1f, (now - lastFrame) / 1000f);
+        long gap = now - lastFrame; // huge on the first frame, and after the app was away
+        float dt = lastFrame == 0 ? 0.016f : Math.min(0.1f, gap / 1000f);
         lastFrame = now;
-        pace = approach(pace, dt, dt, 2f);
-        if (pace > 0.030f) plain = true;
+        if (gap > 250) {
+            watchFrom = now + 3000;
+            pace = 0.016f;
+        } else if (now > watchFrom) {
+            pace = approach(pace, dt, dt, 3f);
+            if (pace > 0.034f) plain = true;
+        }
+        ghost = approach(ghost, plain ? 0f : 1f, dt, 0.6f);
         Technique r = current();
 
         if (state == SETTLE && now - stateSince >= SETTLE_MS) {
@@ -236,7 +253,7 @@ final class BreathView extends View {
         canvas.restore();
 
         float drift = (now % 180000L) / 180000f * 360f;
-        if (!plain) bloom(canvas, cx, cy, h * scale, trail, drift - 14f, 0.40f * light, now);
+        if (ghost > 0.01f) bloom(canvas, cx, cy, h * scale, trail, drift - 14f, 0.40f * light * ghost, now);
         bloom(canvas, cx, cy, h * scale, shown, drift, light, now);
 
         words(canvas, now, r, middle, h, dt);
@@ -269,33 +286,37 @@ final class BreathView extends View {
         switch (state) {
             case CHOOSE: {
                 // A row of names that slides so the chosen one is always in the middle.
-                float size = h * 0.060f, x = 0f;
-                style(size, 300);
-                for (int i = 0; i < nameX.length; i++) {
-                    float half = text.measureText(Technique.ALL[i].name) / 2f;
-                    x += half;
-                    nameX[i] = x;
-                    x += half + h * 0.085f;
+                float size = h * 0.060f;
+                if (measuredFor != h) {
+                    measuredFor = h;
+                    light.setTextSize(size);
+                    float x = 0f;
+                    for (int i = 0; i < nameX.length; i++) {
+                        float half = light.measureText(Technique.ALL[i].name) / 2f;
+                        x += half;
+                        nameX[i] = x;
+                        x += half + h * 0.085f;
+                    }
                 }
                 slide = slide == 0f ? nameX[technique] : approach(slide, nameX[technique], dt, 0.11f);
                 for (int i = 0; i < nameX.length; i++) {
                     float at = cx + nameX[i] - slide;
                     float edge = Math.max(0f, 1f - Math.abs(at - cx) / (h * 0.80f));
-                    line(canvas, Technique.ALL[i].name, at, h * 0.655f, size, 300, i == technique ? 1f : 0.55f * edge);
+                    line(canvas, Technique.ALL[i].name, at, h * 0.655f, size, light, i == technique ? 1f : 0.55f * edge);
                 }
-                line(canvas, r.purpose, cx, h * 0.735f, h * 0.036f, 300, 0.85f);
-                line(canvas, r.detail, cx, h * 0.788f, h * 0.031f, 300, 0.60f);
+                line(canvas, r.purpose, cx, h * 0.735f, h * 0.036f, light, 0.85f);
+                line(canvas, r.detail, cx, h * 0.788f, h * 0.031f, light, 0.60f);
                 String time = minutes(MINUTES[length]);
-                line(canvas, time, cx, h * 0.870f, h * 0.040f, 400, 0.95f);
-                float half = text.measureText(time) / 2f + h * 0.045f;
+                line(canvas, time, cx, h * 0.870f, h * 0.040f, regular, 0.95f);
+                float half = regular.measureText(time) / 2f + h * 0.045f;
                 arrow(canvas, cx - half, h * 0.857f, h * 0.011f, false, length > 0);
                 arrow(canvas, cx + half, h * 0.857f, h * 0.011f, true, length < MINUTES.length - 1);
-                line(canvas, "Press OK to begin", cx, h * 0.935f, h * 0.030f, 300, 0.60f);
+                line(canvas, "Press OK to begin", cx, h * 0.935f, h * 0.030f, light, 0.60f);
                 break;
             }
             case SETTLE: {
                 float t = (now - stateSince) / (float) SETTLE_MS;
-                line(canvas, "Get comfortable", cx, h * 0.89f, h * 0.050f, 300, Math.min(1f, Math.min(t * 5f, (1f - t) * 5f)));
+                line(canvas, "Get comfortable", cx, h * 0.89f, h * 0.050f, light, Math.min(1f, Math.min(t * 5f, (1f - t) * 5f)));
                 break;
             }
             case BREATHE: {
@@ -305,34 +326,30 @@ final class BreathView extends View {
                 float fade = Math.max(0f, Math.min(1f, Math.min(into / soft, left / soft)));
                 // After three rounds the pace is yours: the words step back.
                 float quiet = t < 3 * r.cycle ? 1f : 0.38f;
-                line(canvas, instruction.word, cx, h * 0.89f, h * 0.050f, 300, fade * quiet);
+                line(canvas, instruction.word, cx, h * 0.89f, h * 0.050f, light, fade * quiet);
                 if (now < peekUntil) {
                     float peek = Math.min(1f, (peekUntil - now) / 600f);
-                    line(canvas, clock(r.sessionLength(MINUTES[length]) - t) + " left", cx, h * 0.945f, h * 0.030f, 300, 0.6f * peek);
+                    line(canvas, clock(r.sessionLength(MINUTES[length]) - t) + " left", cx, h * 0.945f, h * 0.030f, light, 0.6f * peek);
                 }
                 break;
             }
             case PAUSED:
-                line(canvas, "Paused", cx, h * 0.87f, h * 0.050f, 300, in);
+                line(canvas, "Paused", cx, h * 0.87f, h * 0.050f, light, in);
                 line(canvas, clock(r.sessionLength(MINUTES[length]) - (pausedAt - sessionStart))
-                    + " left. Press OK to continue or Back to stop.", cx, h * 0.932f, h * 0.030f, 300, 0.65f * in);
+                    + " left. Press OK to continue or Back to stop.", cx, h * 0.932f, h * 0.030f, light, 0.65f * in);
                 break;
             case DONE:
-                line(canvas, doneBreaths == 1 ? "1 breath" : doneBreaths + " breaths", cx, h * 0.87f, h * 0.050f, 300, in);
-                line(canvas, "Press OK to go again or Back to choose another.", cx, h * 0.932f, h * 0.030f, 300, 0.65f * in);
+                line(canvas, doneBreaths == 1 ? "1 breath" : doneBreaths + " breaths", cx, h * 0.87f, h * 0.050f, light, in);
+                line(canvas, "Press OK to go again or Back to choose another.", cx, h * 0.932f, h * 0.030f, light, 0.65f * in);
                 break;
         }
     }
 
-    private void style(float size, int weight) {
-        text.setTextSize(size);
-        text.setFontVariationSettings(weight == 400 ? "'wght' 400" : "'wght' 300");
-    }
-
-    private void line(Canvas canvas, String s, float x, float y, float size, int weight, float opacity) {
-        style(size, weight);
-        text.setColor(alpha(0xF3F1EC, Math.max(0f, Math.min(1f, opacity))));
-        canvas.drawText(s, x, y, text);
+    private void line(Canvas canvas, String s, float x, float y, float size, Paint paint, float opacity) {
+        if (opacity <= 0.004f) return;
+        paint.setTextSize(size);
+        paint.setColor(alpha(0xF3F1EC, Math.min(1f, opacity)));
+        canvas.drawText(s, x, y, paint);
     }
 
     /** Up adds time and down takes it away, so the marks point the way the remote does. */

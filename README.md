@@ -101,7 +101,9 @@ new Technique("Triangle", "Three equal sides", "In 4, hold 4, out 4",
 
 Exhale is not medical advice. If you feel lightheaded, stop and breathe normally, and skip the long holds.
 
-## Credits
+## License and credits
+
+The code is under the [MIT License](LICENSE).
 
 Set in [Outfit](https://fonts.google.com/specimen/Outfit), under the
 [SIL Open Font License](FONT-LICENSE-OFL.txt).
